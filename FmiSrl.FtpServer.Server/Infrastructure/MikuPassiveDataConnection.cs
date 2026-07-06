@@ -38,8 +38,20 @@ public class MikuPassiveDataConnection : IFtpDataConnection
         var bindAddress = IPAddress.TryParse(ip, out var parsed) ? parsed : IPAddress.Any;
 
         _listener = BindInRange(bindAddress, minPort, maxPort);
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        Console.WriteLine($"[PASV-V2] TcpListener bound on {bindAddress}:{Port} (authorized={authorizedClientIp})");
+
+        // If anything below throws, release the bound listener before the exception escapes;
+        // otherwise the partially-initialised instance leaks a socket that only closes on GC
+        // (and TcpListener has no finalizer that will close it for us).
+        try
+        {
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Console.WriteLine($"[PASV-V2] TcpListener bound on {bindAddress}:{Port} (authorized={authorizedClientIp})");
+        }
+        catch
+        {
+            try { _listener.Stop(); } catch { /* best effort */ }
+            throw;
+        }
     }
 
     private static TcpListener BindInRange(IPAddress address, int minPort, int maxPort)
@@ -73,9 +85,13 @@ public class MikuPassiveDataConnection : IFtpDataConnection
             }
         }
 
-        // Range exhausted — fall back to an ephemeral port.
+        // Range exhausted — fall back to an ephemeral port. This is a warning-level event:
+        // sustained fallbacks indicate the configured PASV range is too small or held by
+        // other processes, and eventually the OS-wide dynamic port range will be pressured too.
         var fallback = new TcpListener(address, 0);
         fallback.Start();
+        var fallbackPort = ((IPEndPoint)fallback.LocalEndpoint).Port;
+        Console.WriteLine($"[PASV-V2] WARNING: configured range {minPort}-{maxPort} exhausted, fell back to ephemeral port {fallbackPort}");
         return fallback;
     }
 

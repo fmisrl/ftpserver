@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Miku.Core;
@@ -40,7 +41,7 @@ public class FtpServer(
 
     private readonly ILogger<FtpServer> _logger = logger ?? NullLogger<FtpServer>.Instance;
     private readonly FtpCommandHandler _commandHandler = new(middlewares);
-    private readonly Dictionary<int, IFtpSession> _sessions = [];
+    private readonly ConcurrentDictionary<int, IFtpSession> _sessions = new();
 
     private NetServer? _netServer;
 
@@ -209,7 +210,7 @@ public class FtpServer(
     private async Task HandleExplicitQuitAsync(NetClient client, FtpSession session)
     {
         _logger.LogInformation("Client disconnected explicitly: {Id}", client.Id);
-        _sessions.Remove(client.Id);
+        _sessions.TryRemove(client.Id, out _);
         await DisposeDataConnectionAsync(session, client.Id);
         client.Stop();
     }
@@ -217,7 +218,7 @@ public class FtpServer(
     private async void HandleClientDisconnected(NetClient client, string reason)
     {
         _logger.LogInformation("Client disconnected: {Id}. Reason: {Reason}", client.Id, reason);
-        if (!_sessions.Remove(client.Id, out var session))
+        if (!_sessions.TryRemove(client.Id, out var session))
         {
             return;
         }
@@ -265,19 +266,42 @@ public class FtpServer(
     /// </summary>
     /// <returns>A task that represents the asynchronous operation of stopping the server.</returns>
     /// <remarks>
-    /// Stops the underlying <see cref="NetServer"/> and clears the server state.
+    /// Stops the underlying <see cref="NetServer"/>, disposes any passive data connections
+    /// still associated with live sessions, and clears the server state.
     /// </remarks>
-    public Task StopAsync()
+    public async Task StopAsync()
     {
-        if (_netServer is null)
+        var netServer = _netServer;
+        if (netServer is null)
         {
-            return Task.CompletedTask;
+            return;
+        }
+        _netServer = null;
+
+        // Snapshot sessions before Miku's Stop can start racing OnClientDisconnected callbacks
+        // against us. Data-connection DisposeAsync is idempotent, so double-disposal is safe.
+        var sessions = _sessions.Values.ToList();
+
+        netServer.Stop();
+
+        foreach (var session in sessions)
+        {
+            if (session is not FtpSession ftpSession)
+            {
+                continue;
+            }
+
+            try
+            {
+                await DisposeDataConnectionAsync(ftpSession, 0);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error disposing data connection during shutdown for session {Id}", ftpSession.Id);
+            }
         }
 
-        _netServer.Stop();
-        _netServer = null;
+        _sessions.Clear();
         _logger.LogInformation("FTP Server stopped.");
-
-        return Task.CompletedTask;
     }
 }
