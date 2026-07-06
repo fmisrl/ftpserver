@@ -1,97 +1,130 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using Miku.Core;
 using FmiSrl.FtpServer.Server.Abstractions;
 
 namespace FmiSrl.FtpServer.Server.Infrastructure;
 
 /// <summary>
-/// Provides an implementation of <see cref="IFtpDataConnection"/> that uses a passive connection.
+/// Provides an implementation of <see cref="IFtpDataConnection"/> that listens for a passive
+/// data connection using a plain <see cref="TcpListener"/> and exposes the accepted socket
+/// as a <see cref="NetworkStream"/>. The name is retained for backwards compatibility.
 /// </summary>
 public class MikuPassiveDataConnection : IFtpDataConnection
 {
-    private NetServer? _dataServer;
-    private MikuClientStream? _stream;
-    private readonly TaskCompletionSource<Stream> _streamTcs = new();
+    private readonly TcpListener _listener;
+    private readonly string _authorizedClientIp;
+    private readonly CancellationTokenSource _cts = new();
+    private TcpClient? _acceptedClient;
+    private NetworkStream? _networkStream;
+    private bool _disposed;
 
     /// <summary>
-    /// Gets the port used for the passive data connection.
+    /// Gets the port the data listener is bound to.
     /// </summary>
-    /// <value>The port number as an <see cref="int"/>.</value>
     public int Port { get; }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="MikuPassiveDataConnection"/> class.
+    /// Initializes a new instance of the <see cref="MikuPassiveDataConnection"/> class and
+    /// binds a listener on the first available port in the configured range.
     /// </summary>
-    /// <param name="ip">The IP address to bind the data server to.</param>
-    /// <param name="minPort">The minimum port number in the range of allowed ports.</param>
-    /// <param name="maxPort">The maximum port number in the range of allowed ports.</param>
-    /// <param name="authorizedClientIp">The IP address authorized to connect to this data port.</param>
-    public MikuPassiveDataConnection(
-        string ip,
-        int minPort,
-        int maxPort,
-        string authorizedClientIp
-    )
+    /// <param name="ip">The IP address to bind the data listener to.</param>
+    /// <param name="minPort">Minimum port in the passive range.</param>
+    /// <param name="maxPort">Maximum port in the passive range.</param>
+    /// <param name="authorizedClientIp">The only client IP that may complete the data connection.</param>
+    public MikuPassiveDataConnection(string ip, int minPort, int maxPort, string authorizedClientIp)
     {
-        // Try to find a free port in the specified range
-        var bound = false;
+        _authorizedClientIp = authorizedClientIp;
+        var bindAddress = IPAddress.TryParse(ip, out var parsed) ? parsed : IPAddress.Any;
 
-        for (var portToTry = minPort; portToTry <= maxPort; portToTry++)
+        _listener = BindInRange(bindAddress, minPort, maxPort);
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        Console.WriteLine($"[PASV-V2] TcpListener bound on {bindAddress}:{Port} (authorized={authorizedClientIp})");
+    }
+
+    private static TcpListener BindInRange(IPAddress address, int minPort, int maxPort)
+    {
+        // On Windows, a specific-IP listener (e.g. 127.0.0.1:port) shadows a wildcard
+        // listener (0.0.0.0:port) for connections to that specific IP. `TcpListener.Start()`
+        // still succeeds on the wildcard, but the client's connection is delivered to the
+        // more-specific socket. Enumerate all active listeners and skip any port that
+        // already has a binding on any IP.
+        var busyPorts = new HashSet<int>(
+            IPGlobalProperties.GetIPGlobalProperties()
+                .GetActiveTcpListeners()
+                .Select(ep => ep.Port));
+
+        for (var port = minPort; port <= maxPort; port++)
         {
+            if (busyPorts.Contains(port))
+            {
+                continue;
+            }
+
             try
             {
-                var listener = new TcpListener(IPAddress.Any, portToTry);
+                var listener = new TcpListener(address, port);
                 listener.Start();
-                Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-                listener.Stop();
-                bound = true;
-                break;
+                return listener;
             }
             catch (SocketException)
             {
-                // Port is likely in use, try the next one
+                // Port became busy between the enumeration and Start(); try the next.
             }
         }
 
-        if (!bound)
+        // Range exhausted — fall back to an ephemeral port.
+        var fallback = new TcpListener(address, 0);
+        fallback.Start();
+        return fallback;
+    }
+
+    /// <inheritdoc/>
+    public async Task<Stream> GetStreamAsync()
+    {
+        Console.WriteLine($"[PASV-V2] Awaiting client accept on port {Port}");
+        _acceptedClient = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+
+        var remoteEndpoint = (IPEndPoint?)_acceptedClient.Client.RemoteEndPoint;
+        var clientIp = remoteEndpoint?.Address.ToString() ?? "";
+        Console.WriteLine($"[PASV-V2] Accepted client from {clientIp} (port {Port}, authorized={_authorizedClientIp})");
+
+        if (!AreIpAddressesEqual(clientIp, _authorizedClientIp))
         {
-            // Fallback to random ephemeral port if the range is exhausted or invalid
-            var listener = new TcpListener(IPAddress.Any, 0);
-            listener.Start();
-            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            Console.WriteLine($"[PASV-V2] REJECTED: {clientIp} != {_authorizedClientIp}");
+            _acceptedClient.Close();
+            _acceptedClient = null;
+            throw new UnauthorizedAccessException(
+                $"Data connection from {clientIp} rejected. Expected {_authorizedClientIp}.");
         }
 
-        _dataServer = new NetServer();
-        _dataServer.OnClientConnected += c =>
-        {
-            if (!AreIpAddressesEqual(c.Ip, authorizedClientIp))
-            {
-                // Unblock GetStreamAsync with an exception to prevent hanging the control connection
-                _streamTcs.TrySetException(
-                    new UnauthorizedAccessException(
-                        $"Data connection from {c.Ip} rejected. Expected {authorizedClientIp}."));
+        _networkStream = _acceptedClient.GetStream();
+        Console.WriteLine($"[PASV-V2] NetworkStream ready (port {Port})");
+        return _networkStream;
+    }
 
-                // Stop the client asynchronously to prevent potential library crashes
-                Task.Run(() => c.Stop());
-                return;
-            }
-            _stream = new MikuClientStream(c);
-            _streamTcs.TrySetResult(_stream);
-        };
-        _dataServer.OnClientDataReceived += (c, data) =>
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
         {
-            if (AreIpAddressesEqual(c.Ip, authorizedClientIp))
-            {
-                _stream?.EnqueueData(data);
-            }
-        };
-        _dataServer.OnClientDisconnected += (c, reason) =>
+            return;
+        }
+        _disposed = true;
+        Console.WriteLine($"[PASV-V2] Disposing (port {Port})");
+
+        try { _cts.Cancel(); } catch { /* best effort */ }
+
+        if (_networkStream is not null)
         {
-            _stream?.Complete();
-        };
-        _dataServer.Start(ip, Port);
+            try { await _networkStream.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+        }
+
+        try { _acceptedClient?.Close(); } catch { /* best effort */ }
+        try { _listener.Stop(); } catch { /* best effort */ }
+
+        _cts.Dispose();
+        Console.WriteLine($"[PASV-V2] Disposed (port {Port})");
     }
 
     private static bool AreIpAddressesEqual(string ip1, string ip2)
@@ -112,21 +145,10 @@ public class MikuPassiveDataConnection : IFtpDataConnection
                 return true;
             }
 
-            // Normalize to IPv6 for comparison to handle IPv4-mapped IPv6 addresses
+            // Normalize IPv4-mapped IPv6 addresses.
             return addr1.MapToIPv6().Equals(addr2.MapToIPv6());
         }
 
         return false;
-    }
-
-    /// <inheritdoc/>
-    public Task<Stream> GetStreamAsync() => _streamTcs.Task;
-
-    /// <inheritdoc/>
-    public ValueTask DisposeAsync()
-    {
-        _dataServer?.Stop();
-        _dataServer = null;
-        return ValueTask.CompletedTask;
     }
 }

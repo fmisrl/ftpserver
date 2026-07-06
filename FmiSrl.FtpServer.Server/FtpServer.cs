@@ -121,9 +121,16 @@ public class FtpServer(
         }
 
         var ftpSession = (FtpSession)session;
-        using (await ftpSession.LockSessionAsync())
+        try
         {
-            await ProcessClientDataAsync(client, ftpSession, data);
+            using (await ftpSession.LockSessionAsync())
+            {
+                await ProcessClientDataAsync(client, ftpSession, data);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unhandled exception while processing data for client {Id}", client.Id);
         }
     }
 
@@ -137,7 +144,7 @@ public class FtpServer(
         {
             _logger.LogWarning("Command buffer exceeded maximum length for client {Id}. Disconnecting.", client.Id);
             await session.SendResponseAsync(500, "Line too long.");
-            HandleExplicitQuit(client);
+            await HandleExplicitQuitAsync(client, session);
             return;
         }
 
@@ -187,7 +194,7 @@ public class FtpServer(
 
         if (verb == "QUIT")
         {
-            HandleExplicitQuit(client);
+            await HandleExplicitQuitAsync(client, session);
         }
     }
 
@@ -199,17 +206,53 @@ public class FtpServer(
         return (verb, args);
     }
 
-    private void HandleExplicitQuit(NetClient client)
+    private async Task HandleExplicitQuitAsync(NetClient client, FtpSession session)
     {
         _logger.LogInformation("Client disconnected explicitly: {Id}", client.Id);
         _sessions.Remove(client.Id);
+        await DisposeDataConnectionAsync(session, client.Id);
         client.Stop();
     }
 
-    private void HandleClientDisconnected(NetClient client, string reason)
+    private async void HandleClientDisconnected(NetClient client, string reason)
     {
         _logger.LogInformation("Client disconnected: {Id}. Reason: {Reason}", client.Id, reason);
-        _sessions.Remove(client.Id);
+        if (!_sessions.Remove(client.Id, out var session))
+        {
+            return;
+        }
+
+        var ftpSession = (FtpSession)session;
+        try
+        {
+            using (await ftpSession.LockSessionAsync())
+            {
+                await DisposeDataConnectionAsync(ftpSession, client.Id);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during session cleanup for client {Id}", client.Id);
+        }
+    }
+
+    private async Task DisposeDataConnectionAsync(FtpSession session, int clientId)
+    {
+        var dataConnection = session.DataConnection;
+        if (dataConnection is null)
+        {
+            return;
+        }
+
+        session.DataConnection = null;
+        try
+        {
+            await dataConnection.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to dispose data connection for session {Id}", clientId);
+        }
     }
 
     private void HandleError(Exception exception)

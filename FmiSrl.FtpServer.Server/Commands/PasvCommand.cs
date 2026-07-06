@@ -31,6 +31,7 @@ public class PasvCommand : IFtpCommand
         }
 
         var clientIp = (context.Session.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
+        Console.WriteLine($"[PASV-V2] PasvCommand: ListeningIp='{context.Configuration.ListeningIp}', clientIp='{clientIp}', portRange={context.Configuration.PasvMinPort}-{context.Configuration.PasvMaxPort}");
 
         var dataConnection = new MikuPassiveDataConnection(
             context.Configuration.ListeningIp,
@@ -50,6 +51,7 @@ public class PasvCommand : IFtpCommand
         var p1 = port / 256;
         var p2 = port % 256;
 
+        Console.WriteLine($"[PASV-V2] PasvCommand: advertising 227 with IP={localIp}, port={port} ({p1},{p2})");
         await context.Session.SendResponseAsync(227, $"Entering Passive Mode ({localIp},{p1},{p2}).");
     }
 
