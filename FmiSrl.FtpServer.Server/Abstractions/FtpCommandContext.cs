@@ -1,3 +1,4 @@
+using FmiSrl.FtpServer.Server.Infrastructure;
 using Microsoft.Extensions.Logging;
 
 namespace FmiSrl.FtpServer.Server.Abstractions;
@@ -13,6 +14,12 @@ namespace FmiSrl.FtpServer.Server.Abstractions;
 /// <param name="Configuration">The server configuration options.</param>
 /// <param name="Logger">The logger to use for recording command execution details.</param>
 /// <param name="EventHandlers">The collection of registered FTP server event handlers.</param>
+/// <param name="PassivePorts">
+/// The server-wide <see cref="PassivePortPool"/> that PASV leases data ports from, or <c>null</c>
+/// to let the command build a throwaway pool from <paramref name="Configuration"/>. Supplying the
+/// shared pool is what stops two concurrent sessions from being handed the same port; the
+/// <c>null</c> fallback exists only for contexts constructed by hand outside a running server.
+/// </param>
 public record FtpCommandContext(
     IFtpSession Session,
     string Verb,
@@ -21,7 +28,8 @@ public record FtpCommandContext(
     IAuthenticationProvider Authenticator,
     FtpServerConfigurationOptions Configuration,
     ILogger Logger,
-    IEnumerable<IFtpServerEventHandler>? EventHandlers = null
+    IEnumerable<IFtpServerEventHandler>? EventHandlers = null,
+    PassivePortPool? PassivePorts = null
 )
 {
     /// <summary>

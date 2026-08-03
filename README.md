@@ -109,6 +109,36 @@ await ftpServer.StopAsync();
 
 ## Configuration
 
+### Passive Data Ports
+
+Every PASV command binds one listener from the configured range, and holds that port until the
+transfer ends, the client disconnects, or the idle timeout expires:
+
+```csharp
+var serverOptions = Options.Create(new FtpServerConfigurationOptions
+{
+    PasvMinPort = 50000,
+    PasvMaxPort = 50100,
+    PasvIdleTimeout = TimeSpan.FromMinutes(2)
+});
+```
+
+Size the range for the peak number of *concurrent* transfers, with headroom for ports still in
+`TIME_WAIT` after a download. Ports are handed out round-robin, so a port that was just released is
+the last one retried.
+
+`PasvIdleTimeout` bounds how long a passive listener waits for the client to dial in. Clients that
+issue PASV and then never connect — aborted transfers, dropped networks — are the usual cause of a
+drained range; the timeout reclaims their ports. It is disarmed the moment the data connection is
+accepted, so it never cuts a slow transfer short. Set it to `Timeout.InfiniteTimeSpan` to wait
+forever.
+
+Setting `PasvMinPort` and `PasvMaxPort` to `0` disables the range entirely and lets the operating
+system assign an ephemeral port per data connection, which is only appropriate when no firewall or
+NAT rule constrains the passive ports. When a configured range runs dry the server falls back to an
+ephemeral port and logs a warning — that port will usually be blocked by a firewall rule scoped to
+the range, so the warning is worth alerting on.
+
 ### Logging
 
 The library uses `Microsoft.Extensions.Logging`. When using DI, it will automatically use the configured logging providers (e.g., Serilog, Console, Debug).

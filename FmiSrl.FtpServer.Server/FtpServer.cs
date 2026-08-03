@@ -43,6 +43,12 @@ public class FtpServer(
     private readonly FtpCommandHandler _commandHandler = new(middlewares);
     private readonly ConcurrentDictionary<int, IFtpSession> _sessions = new();
 
+    /// <remarks>
+    /// One pool for the whole server: passive ports are a resource shared by every session, so the
+    /// bookkeeping that keeps two sessions off the same port has to be shared too.
+    /// </remarks>
+    private readonly PassivePortPool _passivePorts = new(configurationOptions.Value, logger);
+
     private NetServer? _netServer;
 
     private void RegisterCommands()
@@ -189,7 +195,8 @@ public class FtpServer(
             _authenticationProvider,
             _configurationOptions,
             _logger,
-            _eventHandlers);
+            _eventHandlers,
+            _passivePorts);
 
         await _commandHandler.HandleCommandAsync(context);
 
