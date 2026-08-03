@@ -3,6 +3,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using FmiSrl.FtpServer.Server.Abstractions;
 using FmiSrl.FtpServer.Server.Infrastructure;
+using Microsoft.Extensions.Logging;
 
 namespace FmiSrl.FtpServer.Server.Commands;
 
@@ -25,25 +26,79 @@ public class PasvCommand : IFtpCommand
 
     private static async Task PrepareDataConnectionAsync(FtpCommandContext context)
     {
-        if (context.Session.DataConnection != null)
+        await ReleasePreviousDataConnectionAsync(context);
+
+        var dataConnection = await TryOpenDataConnectionAsync(context);
+        if (dataConnection is null)
         {
-            await context.Session.DataConnection.DisposeAsync();
+            return;
         }
 
-        var clientIp = (context.Session.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
-        Console.WriteLine($"[PASV-V2] PasvCommand: ListeningIp='{context.Configuration.ListeningIp}', clientIp='{clientIp}', portRange={context.Configuration.PasvMinPort}-{context.Configuration.PasvMaxPort}");
-
-        var dataConnection = new MikuPassiveDataConnection(
-            context.Configuration.ListeningIp,
-            context.Configuration.PasvMinPort,
-            context.Configuration.PasvMaxPort,
-            clientIp
-        );
-
         context.Session.DataConnection = dataConnection;
-
         await SendPassiveModeResponseAsync(context, dataConnection.Port);
     }
+
+    /// <remarks>
+    /// The session's reference is cleared before the old connection is disposed, so a failure to
+    /// release the previous port cannot leave the session pointing at a dead connection that every
+    /// later transfer command would then try to use.
+    /// </remarks>
+    private static async Task ReleasePreviousDataConnectionAsync(FtpCommandContext context)
+    {
+        var previousConnection = context.Session.DataConnection;
+        if (previousConnection is null)
+        {
+            return;
+        }
+
+        context.Session.DataConnection = null;
+
+        try
+        {
+            await previousConnection.DisposeAsync();
+        }
+        catch (Exception exception)
+        {
+            context.Logger.LogWarning(exception, "Failed to release the previous passive data connection");
+        }
+    }
+
+    private static async Task<PassiveDataConnection?> TryOpenDataConnectionAsync(FtpCommandContext context)
+    {
+        try
+        {
+            return OpenDataConnection(context);
+        }
+        catch (Exception exception)
+        {
+            context.Logger.LogError(exception, "Failed to open a passive data connection");
+            await context.Session.SendResponseAsync(425, "Can't open data connection.");
+            return null;
+        }
+    }
+
+    private static PassiveDataConnection OpenDataConnection(FtpCommandContext context)
+    {
+        var configuration = context.Configuration;
+        var pool = context.PassivePorts ?? new PassivePortPool(configuration, context.Logger);
+        var clientIp = (context.Session.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
+
+        var portLease = pool.Bind();
+        try
+        {
+            return new PassiveDataConnection(
+                portLease,
+                clientIp,
+                configuration.PasvIdleTimeout,
+                context.Logger);
+        }
+        catch
+        {
+            portLease.Dispose();
+            throw;
+        }
+    }
+
     private static async Task SendPassiveModeResponseAsync(FtpCommandContext context, int port)
     {
         var localIp = GetLocalIpAddress(context.Session.RemoteEndPoint);
@@ -51,7 +106,6 @@ public class PasvCommand : IFtpCommand
         var p1 = port / 256;
         var p2 = port % 256;
 
-        Console.WriteLine($"[PASV-V2] PasvCommand: advertising 227 with IP={localIp}, port={port} ({p1},{p2})");
         await context.Session.SendResponseAsync(227, $"Entering Passive Mode ({localIp},{p1},{p2}).");
     }
 

@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <ImplicitUsings>disable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>14</LangVersion>
+        <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+        <Version>2.0.0</Version>
+        <PackageId>Miku</PackageId>
+        <Title>Miku</Title>
+        <Authors>JasonXuDeveloper</Authors>
+        <Description>High performance TCP server/client library written in C#</Description>
+        <Copyright>JasonXuDeveloper</Copyright>
+        <PackageProjectUrl>https://github.com/JasonXuDeveloper/Miku</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/JasonXuDeveloper/Miku</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <PackageTags>TCP;Networking;High-Perofrmance</PackageTags>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+        <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+        <BranchName>refs/heads/main</BranchName>
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
+        <IncludeSource>true</IncludeSource>
+        <DebugType>embedded</DebugType>
+        <TargetFramework>net10.0</TargetFramework>
+    </PropertyGroup>
+
+    <!--  for .NET Standard  -->
+    <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
+        <TargetFrameworkMonikerAssemblyAttributesPath>$([System.IO.Path]::Combine('$(IntermediateOutputPath)','$(TargetFrameworkMoniker).AssemblyAttributes$(DefaultLanguageSourceExtension)'))</TargetFrameworkMonikerAssemblyAttributesPath>
+    </PropertyGroup>
+    <ItemGroup>
+        <EmbeddedFiles Include="$(GeneratedAssemblyInfoFile)"/>
+    </ItemGroup>
+
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <None Include="..\README.md" Pack="true" PackagePath="\"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.SourceLink.GitHub" Version="1.0.0" PrivateAssets="All"/>
+        <PackageReference Include="System.Buffers" Version="4.6.0"/>
+        <PackageReference Include="System.Memory" Version="4.6.0"/>
+        <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.0"/>
+        <PackageReference Include="System.Threading.Channels" Version="7.0.0"/>
+    </ItemGroup>
+
+</Project>
